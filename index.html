@@ -304,7 +304,6 @@
                 max(10px, env(safe-area-inset-left, 0px));
             display: flex;
             flex-shrink: 0;
-            gap: 14px;
             justify-content: center;
             align-items: center;
         }
@@ -326,15 +325,6 @@
             box-shadow: 0 2px 6px rgba(0,0,0,0.4);
         }
         .capture-btn:disabled { opacity: 0.5; cursor: default; }
-        .camera-action {
-            background: #f3f5f7;
-            color: #18212b;
-            border: 0;
-            border-radius: 8px;
-            padding: 9px 12px;
-            min-height: 44px;
-            cursor: pointer;
-        }
         .camera-status {
             background: #121820;
             color: #fff;
@@ -395,7 +385,6 @@
         </div>
         <div class="main-content">
             <div id="status" class="status" role="status" style="display: none;"></div>
-            <button type="button" class="camera-action" id="saveLastHome" onclick="saveLastPhoto()" hidden>Sačuvaj posljednju sliku</button>
             <div class="button-grid">
                 <button class="photo-btn btn-uputnica" onclick="showPatientInput('uputnica')">
                     <span>UPUTNICA</span><span class="icon">📄</span>
@@ -460,7 +449,6 @@
             <div id="cameraStatus" class="camera-status" role="status"></div>
             <div class="camera-controls">
                 <button type="button" class="capture-btn" id="captureBtn" onclick="capturePhoto()" aria-label="Fotografiši" disabled></button>
-                <button type="button" class="camera-action" id="saveLastCamera" onclick="saveLastPhoto()" hidden>Sačuvaj sliku</button>
             </div>
         </div>
     </div>
@@ -477,7 +465,7 @@
         let currentCase = null;
         let cameraRequest = 0;
         let capturing = false;
-        let lastPhoto = null;
+        let captureNoticeTimer;
         let statusTimer;
         let photoNames = [];
         try {
@@ -569,7 +557,6 @@
             const session = { photoType, patientNumber };
             stopPreview();
             currentCase = session;
-            setLastPhoto(null);
             document.getElementById('cameraPatient').textContent = patientNumber;
             const titles = {
                 'uputnica': 'UPUTNICA',
@@ -780,33 +767,6 @@
             return name;
         }
 
-        function setLastPhoto(photo) {
-            lastPhoto = photo;
-            document.getElementById('saveLastCamera').hidden = !photo;
-            document.getElementById('saveLastHome').hidden = !photo;
-        }
-
-        async function saveLastPhoto() {
-            if (!lastPhoto) return;
-            const file = new File([lastPhoto.blob], lastPhoto.name + '.jpg', { type: 'image/jpeg' });
-            if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-                try {
-                    await navigator.share({ files: [file] });
-                    return;
-                } catch (error) {
-                    if (error.name === 'AbortError') return;
-                }
-            }
-            const url = URL.createObjectURL(file);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = file.name;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 30000);
-        }
-
         async function capturePhoto() {
             const video = document.getElementById('video');
             if (!stream || !currentCase || capturing || !hasVideoFrame(video)) return;
@@ -819,8 +779,6 @@
                 const blob = await encodePhoto(photoCanvas(video, session.photoType));
                 if (session !== currentCase) return;
                 const name = reservePhotoName(session);
-                const photo = { name, blob };
-                setLastPhoto(photo);
                 if (session.photoType === 'uputnica') {
                     const flash = document.getElementById('flash');
                     flash.style.opacity = '0.8';
@@ -828,16 +786,17 @@
                 }
                 const message = 'Slika je snimljena, šaljem na Drive.';
                 const noticeStart = performance.now();
+                clearTimeout(captureNoticeTimer);
                 showStatus(message);
                 try {
                     await uploadToDrive(name, await photoDataUrl(blob));
-                    setTimeout(() => {
-                        if (currentCase === session && lastPhoto === photo && status.textContent === message) {
+                    captureNoticeTimer = setTimeout(() => {
+                        if (currentCase === session && status.textContent === message) {
                             status.textContent = '';
                         }
                     }, Math.max(0, 1800 - (performance.now() - noticeStart)));
                 } catch {
-                    if (lastPhoto === photo) showStatus('Slanje na Google Drive nije potvrđeno. Možeš sačuvati sliku na telefonu.', 'error');
+                    showStatus('Slanje na Google Drive nije potvrđeno.', 'error');
                 }
             } catch {
                 if (session === currentCase) showStatus('Fotografija nije snimljena. Pokušaj ponovo.', 'error');
