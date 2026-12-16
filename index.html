@@ -17,7 +17,7 @@
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             min-height: 100vh;
-            min-height: 100svh;
+            min-height: 100dvh;
             padding: 0;
             display: flex;
             flex-direction: column;
@@ -52,7 +52,10 @@
             flex-direction: column;
             padding: 0;
         }
-        .button-grid { 
+        .button-grid {
+            --referral-min: 52px;
+            --photo-min: 132px;
+            flex: 1;
             display: flex;
             flex-direction: column;
             gap: 8px;
@@ -72,7 +75,7 @@
             color: white;
             cursor: pointer;
             transition: all 0.2s ease;
-            flex: 0 0 auto;
+            flex: 1 0 0px;
             touch-action: manipulation;
             position: relative;
             box-shadow: 
@@ -108,20 +111,19 @@
         }
         .btn-uputnica { 
             background: linear-gradient(135deg, #ff6b6b 0%, #ee5a6f 100%);
-            min-height: 52px;
+            min-height: var(--referral-min);
         }
         .btn-macro { 
             background: linear-gradient(135deg, #4ecdc4 0%, #44a08d 100%);
-            min-height: 132px;
         }
         .btn-micro { 
             background: linear-gradient(135deg, #a8e6cf 0%, #7fcdcd 100%);
-            min-height: 132px;
         }
+        .btn-macro, .btn-micro { min-height: var(--photo-min); }
 
         .live-button {
             background: #1e354d;
-            min-height: 46px;
+            flex: 0 0 46px;
         }
         /* Makro i mikro koriste istu rotaciju teksta i ikone. */
         .rotated-inner {
@@ -369,9 +371,12 @@
         }
         @media (max-height: 460px) {
             .header { padding-top: calc(6px + env(safe-area-inset-top, 0px)); padding-bottom: 6px; }
-            .button-grid { gap: 4px; padding-top: 6px; }
-            .btn-uputnica { min-height: 46px; }
-            .btn-macro, .btn-micro { min-height: 114px; }
+            .button-grid {
+                --referral-min: 46px;
+                --photo-min: 114px;
+                gap: 4px;
+                padding-top: 6px;
+            }
             .rotated-inner .line-main,
             .rotated-inner .line-sub { font-size: 12px; }
         }
