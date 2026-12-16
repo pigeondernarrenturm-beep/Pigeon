@@ -345,6 +345,7 @@
             flex-shrink: 0;
             overflow-wrap: anywhere;
         }
+        .camera-status:empty { display: none; }
         .capture-btn::after {
             content: '';
             position: absolute;
@@ -588,7 +589,7 @@
             });
             document.getElementById('zoomIndicator').textContent = '🔍 1x';
             document.getElementById('cameraModal').style.display = 'block';
-            showStatus('Otvaram kameru…');
+            document.getElementById('cameraStatus').textContent = '';
             updateCaptureButton();
 
             try {
@@ -620,12 +621,11 @@
                 if (request !== cameraRequest) return;
                 if (!hasVideoFrame(video)) throw new Error('Kamera nije poslala prvi kadar.');
                 updateCaptureButton();
-                showStatus('Kamera je spremna.');
                 if (photoType === 'micro' && window.PigeonLive && typeof window.PigeonLive.startPhone === 'function') {
                     Promise.resolve().then(() => {
                         if (request === cameraRequest) return window.PigeonLive.startPhone(video);
                     }).catch(() => {
-                        if (request === cameraRequest) showStatus('Fotografisanje je dostupno. Veza s računarom nije uspostavljena.', 'error');
+                        if (request === cameraRequest) showStatus('Veza s računarom nije uspostavljena.', 'error');
                     });
                 }
             } catch (error) {
@@ -813,7 +813,8 @@
             const session = currentCase;
             capturing = true;
             updateCaptureButton();
-            showStatus('Pripremam sliku…');
+            const status = document.getElementById('cameraStatus');
+            status.textContent = '';
             try {
                 const blob = await encodePhoto(photoCanvas(video, session.photoType));
                 if (session !== currentCase) return;
@@ -825,10 +826,16 @@
                     flash.style.opacity = '0.8';
                     setTimeout(() => { flash.style.opacity = '0'; }, 200);
                 }
-                showStatus('Slika je snimljena. Šaljem na Drive…');
+                const message = 'Slika je snimljena, šaljem na Drive.';
+                const noticeStart = performance.now();
+                showStatus(message);
                 try {
                     await uploadToDrive(name, await photoDataUrl(blob));
-                    if (lastPhoto === photo) showStatus('Zahtjev je poslan. Provjeri sliku na Google Drive-u.');
+                    setTimeout(() => {
+                        if (currentCase === session && lastPhoto === photo && status.textContent === message) {
+                            status.textContent = '';
+                        }
+                    }, Math.max(0, 1800 - (performance.now() - noticeStart)));
                 } catch {
                     if (lastPhoto === photo) showStatus('Slanje na Google Drive nije potvrđeno. Možeš sačuvati sliku na telefonu.', 'error');
                 }
