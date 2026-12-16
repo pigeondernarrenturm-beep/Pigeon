@@ -326,7 +326,6 @@
             box-shadow: 0 2px 6px rgba(0,0,0,0.4);
         }
         .capture-btn:disabled { opacity: 0.5; cursor: default; }
-        .capture-tools { display: grid; gap: 8px; align-content: center; }
         .camera-action {
             background: #f3f5f7;
             color: #18212b;
@@ -385,7 +384,6 @@
         }
         @media (orientation: landscape) and (max-height: 500px) {
             .camera-container { max-width: none; }
-            .capture-tools { display: flex; flex-wrap: wrap; }
         }
     </style>
 </head>
@@ -461,11 +459,7 @@
             <div id="cameraStatus" class="camera-status" role="status"></div>
             <div class="camera-controls">
                 <button type="button" class="capture-btn" id="captureBtn" onclick="capturePhoto()" aria-label="Fotografiši" disabled></button>
-                <div class="capture-tools">
-                    <button type="button" class="camera-action" onclick="openSystemCamera()">Sistemska kamera</button>
-                    <button type="button" class="camera-action" id="saveLastCamera" onclick="saveLastPhoto()" hidden>Sačuvaj sliku</button>
-                </div>
-                <input type="file" id="systemCamera" accept="image/*" capture="environment" hidden>
+                <button type="button" class="camera-action" id="saveLastCamera" onclick="saveLastPhoto()" hidden>Sačuvaj sliku</button>
             </div>
         </div>
     </div>
@@ -480,7 +474,6 @@
         let stream = null;
         let videoTrack = null;
         let currentCase = null;
-        let systemCameraCase = null;
         let cameraRequest = 0;
         let capturing = false;
         let lastPhoto = null;
@@ -528,7 +521,6 @@
                     this.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 }, 300);
             });
-            document.getElementById('systemCamera').addEventListener('change', captureFromSystemCamera);
         });
         window.addEventListener('pagehide', () => {
             cameraRequest++;
@@ -640,7 +632,7 @@
                 if (request !== cameraRequest) return;
                 stopPreview();
                 const reason = error.name === 'NotAllowedError' ? 'Preglednik nema dozvolu za kameru.' : error.message;
-                showStatus(`${reason || 'Kamera nije dostupna.'} Probaj dugme „Sistemska kamera“.`, 'error');
+                showStatus(reason || 'Kamera nije dostupna.', 'error');
             }
         }
 
@@ -657,7 +649,7 @@
             const video = document.getElementById('video');
             const previewStream = stream;
             if (previewStream) Promise.resolve(video.play()).catch(() => {
-                if (stream === previewStream) showStatus('Dodirni prikaz ili izaberi sistemsku kameru.');
+                if (stream === previewStream) showStatus('Dodirni prikaz da nastaviš.');
             });
         }
 
@@ -715,16 +707,17 @@
             currentZoom = '1x';
             currentPhotoType = '';
             currentCase = null;
-            systemCameraCase = null;
         }
 
-        function photoCanvas(source, width, height, kind, rotateVideo) {
+        function photoCanvas(video, kind) {
+            let width = video.videoWidth;
+            let height = video.videoHeight;
             if (!width || !height) throw new Error('Kamera još nema kadar.');
             const canvas = document.createElement('canvas');
             const scale = Math.min(1, 1920 / Math.max(width, height));
             width = Math.max(1, Math.round(width * scale));
             height = Math.max(1, Math.round(height * scale));
-            const rotate = rotateVideo && kind !== 'uputnica';
+            const rotate = kind !== 'uputnica';
             canvas.width = rotate ? height : width;
             canvas.height = rotate ? width : height;
             const ctx = canvas.getContext('2d');
@@ -732,9 +725,9 @@
             if (rotate) {
                 ctx.translate(canvas.width / 2, canvas.height / 2);
                 ctx.rotate(-Math.PI / 2);
-                ctx.drawImage(source, -width / 2, -height / 2, width, height);
+                ctx.drawImage(video, -width / 2, -height / 2, width, height);
             } else {
-                ctx.drawImage(source, 0, 0, width, height);
+                ctx.drawImage(video, 0, 0, width, height);
             }
             if (kind !== 'micro') return canvas;
             const cropped = document.createElement('canvas');
@@ -814,16 +807,15 @@
             setTimeout(() => URL.revokeObjectURL(url), 30000);
         }
 
-        async function takePhoto(getSource, rotateVideo) {
-            if (!currentCase || capturing) return;
+        async function capturePhoto() {
+            const video = document.getElementById('video');
+            if (!stream || !currentCase || capturing || !hasVideoFrame(video)) return;
             const session = currentCase;
             capturing = true;
             updateCaptureButton();
             showStatus('Pripremam sliku…');
             try {
-                const { source, width, height } = await getSource();
-                if (session !== currentCase) return;
-                const blob = await encodePhoto(photoCanvas(source, width, height, session.photoType, rotateVideo));
+                const blob = await encodePhoto(photoCanvas(video, session.photoType));
                 if (session !== currentCase) return;
                 const name = reservePhotoName(session);
                 const photo = { name, blob };
@@ -841,45 +833,10 @@
                     if (lastPhoto === photo) showStatus('Slanje na Google Drive nije potvrđeno. Možeš sačuvati sliku na telefonu.', 'error');
                 }
             } catch {
-                if (session === currentCase) showStatus('Fotografija nije snimljena. Pokušaj ponovo ili otvori sistemsku kameru.', 'error');
+                if (session === currentCase) showStatus('Fotografija nije snimljena. Pokušaj ponovo.', 'error');
             } finally {
                 capturing = false;
                 updateCaptureButton();
-            }
-        }
-
-        function capturePhoto() {
-            const video = document.getElementById('video');
-            if (!stream || !hasVideoFrame(video)) return;
-            return takePhoto(() => ({ source: video, width: video.videoWidth, height: video.videoHeight }), true);
-        }
-
-        function openSystemCamera() {
-            if (!currentCase || capturing) return;
-            cameraRequest++;
-            stopPreview();
-            systemCameraCase = currentCase;
-            showStatus('Snimi sliku sistemskom kamerom.');
-            document.getElementById('systemCamera').click();
-        }
-
-        async function captureFromSystemCamera(event) {
-            const input = event.currentTarget;
-            const file = input.files[0];
-            input.value = '';
-            const session = systemCameraCase;
-            systemCameraCase = null;
-            if (!file || !session || session !== currentCase) return;
-            const url = URL.createObjectURL(file);
-            try {
-                await takePhoto(() => new Promise((resolve, reject) => {
-                    const image = new Image();
-                    image.onload = () => resolve({ source: image, width: image.naturalWidth, height: image.naturalHeight });
-                    image.onerror = reject;
-                    image.src = url;
-                }), false);
-            } finally {
-                URL.revokeObjectURL(url);
             }
         }
 
