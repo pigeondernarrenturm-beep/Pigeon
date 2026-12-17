@@ -22,7 +22,12 @@
             // The QR can still be used if the browser blocks history changes.
         }
         if (link) endLink(link);
-        void connect(secret);
+        if (phone || microscope) startRequestedLink();
+    }
+
+    function startRequestedLink() {
+        if (secret && !link) void connect(secret);
+        else updateViews();
     }
 
     function encode(bytes) {
@@ -230,7 +235,7 @@
         });
         (document.getElementById("cameraModal") || video.parentElement).append(status);
         phone = { video, status };
-        updateViews();
+        startRequestedLink();
     }
 
     function closeMicroscope() {
@@ -282,7 +287,7 @@
         document.body.append(panel);
         microscope = { trigger, panel, video, status };
         close.focus();
-        updateViews();
+        startRequestedLink();
     }
 
     document.addEventListener("DOMContentLoaded", usePairingCode, { once: true });
