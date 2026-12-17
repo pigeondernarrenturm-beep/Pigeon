@@ -8,6 +8,7 @@
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let secret = null;
+    let pairingExpires = 0;
     let link = null;
     let phone = null;
     let microscope = null;
@@ -16,6 +17,7 @@
         const code = new URLSearchParams(location.hash.slice(1)).get("live");
         if (!/^[A-Za-z0-9_-]{43}$/.test(code || "")) return;
         secret = decode(code);
+        pairingExpires = Date.now() + 300000;
         try {
             history.replaceState(null, "", location.pathname + location.search);
         } catch {
@@ -256,11 +258,12 @@
         stopPhone();
         const trigger = document.activeElement;
         const panel = document.createElement("section");
+        panel.className = "microscope-preview landscape-screen";
         panel.setAttribute("role", "dialog");
         panel.setAttribute("aria-modal", "true");
         panel.setAttribute("aria-label", "Mikroskop uživo");
         Object.assign(panel.style, {
-            position: "fixed", inset: "0", zIndex: "10000", background: "#080c12", color: "#fff",
+            zIndex: "10000", background: "#080c12", color: "#fff",
             display: "grid", gridTemplateRows: "auto minmax(0, 1fr) auto",
             padding: "max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom))",
             font: "16px system-ui",
@@ -290,7 +293,11 @@
         startRequestedLink();
     }
 
-    document.addEventListener("DOMContentLoaded", usePairingCode, { once: true });
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", usePairingCode, { once: true });
+    } else {
+        usePairingCode();
+    }
     window.addEventListener("hashchange", usePairingCode);
     window.addEventListener("pagehide", () => {
         stopPhone();
@@ -300,5 +307,9 @@
     document.addEventListener("keydown", event => {
         if (event.key === "Escape") closeMicroscope();
     });
-    window.PigeonLive = { startPhone, stopPhone, openMicroscope };
+    function isBusy() {
+        return Boolean(phone || microscope || (!link?.error && ((secret && Date.now() < pairingExpires) || link)));
+    }
+
+    window.PigeonLive = { startPhone, stopPhone, openMicroscope, isBusy };
 })();

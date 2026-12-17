@@ -285,8 +285,16 @@
             position: relative;
             min-height: 76px;
             overflow: hidden;
+            container-type: size;
         }
         #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+        .rotate-camera-frame #video {
+            inset: 50% auto auto 50%;
+            width: 100cqh;
+            height: 100cqw;
+            transform: translate(-50%, -50%) rotate(-90deg);
+        }
+        .microscope-preview { position: fixed; inset: 0; }
         .camera-overlay {
             position: absolute;
             top: 10px;
@@ -376,6 +384,16 @@
         @media (orientation: landscape) and (max-height: 500px) {
             .camera-container { max-width: none; }
         }
+        @media (orientation: portrait) and (pointer: coarse) {
+            .camera-modal.landscape-screen, .microscope-preview.landscape-screen {
+                inset: 50% auto auto 50%;
+                width: 100vh;
+                width: 100dvh;
+                height: 100vw;
+                transform: translate(-50%, -50%) rotate(90deg);
+            }
+            .landscape-screen .camera-container { max-width: none; }
+        }
     </style>
 </head>
 <body>
@@ -407,7 +425,7 @@
                         <span class="icon">🔬</span>
                     </div>
                 </button>
-                <button type="button" class="photo-btn live-button" onclick="PigeonLive.openMicroscope()">UŽIVO</button>
+                <button type="button" class="photo-btn live-button" onclick="openMicroscopeLive()">UŽIVO</button>
             </div>
         </div>
     </div>
@@ -455,9 +473,20 @@
 
     <div class="flash" id="flash"></div>
 
-    <script src="live.js?v=qr3"></script>
     <script>
         const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycby1KNdNc74DbdauCuV0YqQur-8iK0MGrf3mVacpTduuUFeqAtx3M190z-7gLJbNgAjM/exec';
+        const pageUrl = new URL(location.href);
+        const buildParameter = 'pigeon-build';
+        const liveUrl = new URL('live.js', pageUrl);
+        liveUrl.searchParams.set('v', pageUrl.searchParams.get(buildParameter) || pageUrl.searchParams.get('fresh') || 'auto1');
+        const liveReady = new Promise(resolve => {
+            const script = document.createElement('script');
+            script.src = liveUrl.href;
+            script.onload = () => resolve(window.PigeonLive);
+            script.onerror = () => resolve(null);
+            document.head.append(script);
+        });
+
         let currentPhotoType = '';
         let currentZoom = '1x';
         let stream = null;
@@ -465,8 +494,10 @@
         let currentCase = null;
         let cameraRequest = 0;
         let capturing = false;
+        let openingLive = false;
         let captureNoticeTimer;
         let statusTimer;
+        let lastUpdateCheck = -Infinity;
         let photoNames = [];
         try {
             const previousNames = JSON.parse(localStorage.getItem('pigeonPhotoNames') || '[]');
@@ -502,6 +533,7 @@
         }
 
         document.addEventListener('DOMContentLoaded', function() {
+            document.getElementById('video').addEventListener('resize', updateCameraOrientation);
             document.getElementById('patientNumber').addEventListener('keypress', function(e) {
                 if (e.key === 'Enter') confirmPatientAndStartCamera();
             });
@@ -515,6 +547,51 @@
             cameraRequest++;
             stopPreview();
         });
+
+        function canUpdateApp() {
+            return !document.hidden && !capturing && !openingLive && !currentCase &&
+                document.getElementById('patientModal').style.display !== 'block' &&
+                !new URLSearchParams(location.hash.slice(1)).has('live') &&
+                !window.PigeonLive?.isBusy?.();
+        }
+
+        async function checkForUpdate() {
+            if (!/^https?:$/.test(location.protocol) || !canUpdateApp() || Date.now() - lastUpdateCheck < 10000) return;
+            lastUpdateCheck = Date.now();
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 8000);
+            try {
+                const versions = await Promise.all(['index.html', 'live.js'].map(async file => {
+                    const url = new URL(file, pageUrl);
+                    url.searchParams.set('check', lastUpdateCheck.toString(36));
+                    const response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: controller.signal });
+                    const version = response.headers.get('ETag') || response.headers.get('Last-Modified');
+                    return response.ok && version ? version.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+                }));
+                if (versions.some(version => !version) || !canUpdateApp()) return;
+                const build = versions.join('.');
+                const next = new URL(location.href);
+                if (next.searchParams.get(buildParameter) === build) return;
+                next.searchParams.set(buildParameter, build);
+                location.replace(next.href);
+            } catch {
+                // Keep the current page usable if the connection is unavailable.
+            } finally {
+                clearTimeout(timeout);
+            }
+        }
+
+        window.addEventListener('pageshow', checkForUpdate);
+        document.addEventListener('visibilitychange', checkForUpdate);
+        setInterval(checkForUpdate, 60000);
+
+        async function openMicroscopeLive() {
+            openingLive = true;
+            const live = await liveReady;
+            openingLive = false;
+            if (live) live.openMicroscope();
+            else showStatus('UŽIVO se nije učitalo. Pokušaj ponovo.', 'error');
+        }
 
         function showPatientInput(photoType) {
             currentPhotoType = photoType;
@@ -575,7 +652,10 @@
                 btn.classList.toggle('active', btn.dataset.zoom === '1x');
             });
             document.getElementById('zoomIndicator').textContent = '🔍 1x';
-            document.getElementById('cameraModal').style.display = 'block';
+            const cameraModal = document.getElementById('cameraModal');
+            cameraModal.classList.toggle('landscape-screen', photoType !== 'uputnica');
+            cameraModal.classList.remove('rotate-camera-frame');
+            cameraModal.style.display = 'block';
             document.getElementById('cameraStatus').textContent = '';
             updateCaptureButton();
 
@@ -607,10 +687,11 @@
                 }
                 if (request !== cameraRequest) return;
                 if (!hasVideoFrame(video)) throw new Error('Kamera nije poslala prvi kadar.');
+                updateCameraOrientation();
                 updateCaptureButton();
-                if (photoType === 'micro' && window.PigeonLive && typeof window.PigeonLive.startPhone === 'function') {
-                    Promise.resolve().then(() => {
-                        if (request === cameraRequest) return window.PigeonLive.startPhone(video);
+                if (photoType === 'micro') {
+                    liveReady.then(live => {
+                        if (request === cameraRequest && live) return live.startPhone(video);
                     }).catch(() => {
                         if (request === cameraRequest) showStatus('Veza s računarom nije uspostavljena.', 'error');
                     });
@@ -625,6 +706,12 @@
 
         function hasVideoFrame(video) {
             return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+        }
+
+        function updateCameraOrientation() {
+            const video = document.getElementById('video');
+            const rotate = currentCase && currentCase.photoType !== 'uputnica' && video.videoWidth < video.videoHeight;
+            document.getElementById('cameraModal').classList.toggle('rotate-camera-frame', Boolean(rotate));
         }
 
         function updateCaptureButton() {
@@ -704,7 +791,7 @@
             const scale = Math.min(1, 1920 / Math.max(width, height));
             width = Math.max(1, Math.round(width * scale));
             height = Math.max(1, Math.round(height * scale));
-            const rotate = kind !== 'uputnica';
+            const rotate = kind !== 'uputnica' && width < height;
             canvas.width = rotate ? height : width;
             canvas.height = rotate ? width : height;
             const ctx = canvas.getContext('2d');
