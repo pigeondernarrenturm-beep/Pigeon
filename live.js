@@ -2,22 +2,27 @@
     "use strict";
 
     const PAIR_MESSAGE = "Na PC-u otvori KOD ZA POVEZIVANJE i skeniraj QR kod.";
-    const CONNECTION_ERROR = "Uparivanje nije uspjelo. Otvori novi QR kod na PC-u.";
+    const OFFER_ERROR = "QR više nije aktivan. Otvori novi kod na PC-u.";
+    const ANSWER_ERROR = "Telefon nije potvrdio uparivanje. Otvori novi QR kod.";
+    const CONNECTION_ERROR = "Direktna veza nije uspostavljena. Otvori novi QR kod.";
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
-    const pairingCode = new URLSearchParams(location.hash.slice(1)).get("live");
-    const secret = /^[A-Za-z0-9_-]{43}$/.test(pairingCode || "") ? decode(pairingCode) : null;
+    let secret = null;
     let link = null;
     let phone = null;
     let microscope = null;
 
-    if (secret) {
+    function usePairingCode() {
+        const code = new URLSearchParams(location.hash.slice(1)).get("live");
+        if (!/^[A-Za-z0-9_-]{43}$/.test(code || "")) return;
+        secret = decode(code);
         try {
             history.replaceState(null, "", location.pathname + location.search);
         } catch {
             // The QR can still be used if the browser blocks history changes.
         }
-        document.addEventListener("DOMContentLoaded", () => { void connect(); }, { once: true });
+        if (link) endLink(link);
+        void connect(secret);
     }
 
     function encode(bytes) {
@@ -85,13 +90,13 @@
 
     function waitForIce(peer) {
         if (peer.iceGatheringState === "complete") return Promise.resolve();
-        return new Promise((resolve, reject) => {
-            const timeout = setTimeout(() => finish(new Error("ICE gathering timed out")), 10000);
-            function finish(error) {
+        return new Promise(resolve => {
+            // Some browsers keep gathering even while a usable answer is available.
+            const timeout = setTimeout(finish, 7000);
+            function finish() {
                 clearTimeout(timeout);
                 peer.removeEventListener("icegatheringstatechange", check);
-                if (error) reject(error);
-                else resolve();
+                resolve();
             }
             function check() {
                 if (peer.iceGatheringState === "complete") finish();
@@ -124,17 +129,18 @@
         updateViews();
     }
 
-    async function connect() {
-        if (link || !secret) return;
+    async function connect(secret) {
         const session = { ready: false, phoneEnabled: false, microscopeAvailable: false };
         link = session;
         updateViews();
+        let failure = OFFER_ERROR;
         try {
             session.room = encode(await crypto.subtle.digest("SHA-256", secret));
             session.key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
             const offer = await readOffer(session);
             if (link !== session) return;
 
+            failure = ANSWER_ERROR;
             const peer = new RTCPeerConnection({ iceServers: [] });
             session.peer = peer;
             peer.ontrack = event => {
@@ -173,10 +179,12 @@
             await peer.setLocalDescription(await peer.createAnswer());
             await waitForIce(peer);
             if (link !== session) return;
-            session.connectionTimeout = setTimeout(() => endLink(session, CONNECTION_ERROR), 30000);
             await sendAnswer(session, peer.localDescription);
+            if (link === session && !session.ready) {
+                session.connectionTimeout = setTimeout(() => endLink(session, CONNECTION_ERROR), 30000);
+            }
         } catch {
-            endLink(session, CONNECTION_ERROR);
+            if (!session.ready) endLink(session, failure);
         }
     }
 
@@ -277,6 +285,8 @@
         updateViews();
     }
 
+    document.addEventListener("DOMContentLoaded", usePairingCode, { once: true });
+    window.addEventListener("hashchange", usePairingCode);
     window.addEventListener("pagehide", () => {
         stopPhone();
         closeMicroscope();
