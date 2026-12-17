@@ -344,6 +344,57 @@
             overflow-wrap: anywhere;
         }
         .camera-status:empty { display: none; }
+        .camera-modal.landscape-screen {
+            --camera-top: env(safe-area-inset-top, 0px);
+            --camera-right: env(safe-area-inset-right, 0px);
+            --camera-bottom: env(safe-area-inset-bottom, 0px);
+            --camera-left: env(safe-area-inset-left, 0px);
+        }
+        .landscape-screen .camera-container { position: relative; }
+        .landscape-screen .camera-header,
+        .landscape-screen .camera-controls {
+            position: absolute;
+            z-index: 1;
+            padding: 0;
+            background: transparent;
+            pointer-events: none;
+        }
+        .landscape-screen .camera-header {
+            inset: calc(6px + var(--camera-top)) max(10px, var(--camera-right))
+                auto max(10px, var(--camera-left));
+        }
+        .landscape-screen .camera-info {
+            padding: 6px 9px;
+            border-radius: 8px;
+            background: rgba(0,0,0,0.65);
+        }
+        .landscape-screen .zoom-controls,
+        .landscape-screen .close-camera { background: rgba(0,0,0,0.65); }
+        .landscape-screen .camera-settings button,
+        .landscape-screen .capture-btn { pointer-events: auto; }
+        .landscape-screen .camera-controls {
+            inset: auto max(10px, var(--camera-right)) calc(8px + var(--camera-bottom))
+                max(10px, var(--camera-left));
+        }
+        .landscape-screen .camera-overlay {
+            top: auto;
+            bottom: calc(8px + var(--camera-bottom));
+            left: max(10px, var(--camera-left));
+            padding: 5px 8px;
+            pointer-events: none;
+        }
+        .landscape-screen .camera-status {
+            position: absolute;
+            z-index: 2;
+            left: 50%;
+            bottom: calc(82px + var(--camera-bottom));
+            width: max-content;
+            max-width: calc(100% - 20px - var(--camera-left) - var(--camera-right));
+            transform: translateX(-50%);
+            border-radius: 8px;
+            background: rgba(18,24,32,0.9);
+            pointer-events: none;
+        }
         .capture-btn::after {
             content: '';
             position: absolute;
@@ -395,6 +446,12 @@
             .landscape-screen .camera-container {
                 max-width: none;
                 height: 100%;
+            }
+            .camera-modal.landscape-screen {
+                --camera-top: env(safe-area-inset-right, 0px);
+                --camera-right: env(safe-area-inset-bottom, 0px);
+                --camera-bottom: env(safe-area-inset-left, 0px);
+                --camera-left: env(safe-area-inset-top, 0px);
             }
         }
     </style>
