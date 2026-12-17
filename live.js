@@ -1,156 +1,242 @@
 (() => {
     "use strict";
 
-    const TOKEN_KEY = "pigeon-paired-session";
-    const PAIR_MESSAGE = "U Pigeonu na PC-u otvori kod za povezivanje i skeniraj ga kamerom telefona.";
-    const tokenPattern = /^[A-Za-z0-9_-]{24,128}$/;
-    const token = readPairingToken();
+    const PAIR_MESSAGE = "Na PC-u otvori KOD ZA POVEZIVANJE i skeniraj QR kod.";
+    const CONNECTION_ERROR = "Uparivanje nije uspjelo. Otvori novi QR kod na PC-u.";
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const pairingCode = new URLSearchParams(location.hash.slice(1)).get("live");
+    const secret = /^[A-Za-z0-9_-]{43}$/.test(pairingCode || "") ? decode(pairingCode) : null;
+    let link = null;
     let phone = null;
     let microscope = null;
 
-    function readPairingToken() {
-        // GitHub Pages is for standalone photography. A pairing token belongs to the PC's origin.
-        if (location.protocol !== "https:" || /(?:^|\.)github\.io$/i.test(location.hostname)) {
-            return "";
-        }
-        const fromLink = new URLSearchParams(location.hash.slice(1)).get("pair");
-        if (fromLink && tokenPattern.test(fromLink)) {
-            try {
-                sessionStorage.setItem(TOKEN_KEY, fromLink);
-                history.replaceState(null, "", location.pathname + location.search);
-            } catch (_) {
-                // Pairing still works for this page if storage is unavailable.
-            }
-            return fromLink;
-        }
+    if (secret) {
         try {
-            const saved = sessionStorage.getItem(TOKEN_KEY) || "";
-            return tokenPattern.test(saved) ? saved : "";
-        } catch (_) {
-            return "";
+            history.replaceState(null, "", location.pathname + location.search);
+        } catch {
+            // The QR can still be used if the browser blocks history changes.
+        }
+        document.addEventListener("DOMContentLoaded", () => { void connect(); }, { once: true });
+    }
+
+    function encode(bytes) {
+        let binary = "";
+        for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
+        return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
+    function decode(value) {
+        const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+        return Uint8Array.from(binary, character => character.charCodeAt(0));
+    }
+
+    function signalAad(kind) {
+        return encoder.encode("Pigeon/live/v1/" + kind);
+    }
+
+    async function requestSignal(session, kind, payload) {
+        const url = new URL(APPS_SCRIPT_URL);
+        const parameters = { live: payload ? "put" : "get", room: session.room, kind };
+        const options = { credentials: "omit", cache: "no-store" };
+        if (payload) {
+            options.method = "POST";
+            options.headers = { "Content-Type": "text/plain;charset=UTF-8" };
+            options.body = JSON.stringify({ ...parameters, payload });
+        } else {
+            url.search = new URLSearchParams(parameters);
+        }
+        const controller = new AbortController();
+        session.request = controller;
+        const timeout = setTimeout(() => controller.abort(), 9000);
+        try {
+            const response = await fetch(url, { ...options, signal: controller.signal });
+            if (!response.ok) throw new Error("Signaling unavailable");
+            return await response.json();
+        } finally {
+            clearTimeout(timeout);
+            session.request = null;
         }
     }
 
-    async function request(session, path, options = {}) {
-        const controller = new AbortController();
-        session.controller = controller;
-        const timeout = setTimeout(() => controller.abort(), 4000);
+    async function readOffer(session) {
+        const deadline = Date.now() + 45000;
+        while (link === session && Date.now() < deadline) {
+            let reply;
+            try {
+                reply = await requestSignal(session, "offer");
+            } catch {
+                // The QR opens immediately, even while the PC's offer is being published.
+            }
+            if (typeof reply?.payload === "string" && reply.payload.length <= 30000) {
+                const bytes = decode(reply.payload);
+                const plaintext = await crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: signalAad("offer") },
+                    session.key, bytes.slice(12),
+                );
+                const offer = JSON.parse(decoder.decode(plaintext));
+                if (offer.type !== "offer" || typeof offer.sdp !== "string") throw new Error("Invalid offer");
+                return offer;
+            }
+            await new Promise(resolve => setTimeout(resolve, 750));
+        }
+        throw new Error("Pairing expired");
+    }
+
+    function waitForIce(peer) {
+        if (peer.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => finish(new Error("ICE gathering timed out")), 10000);
+            function finish(error) {
+                clearTimeout(timeout);
+                peer.removeEventListener("icegatheringstatechange", check);
+                if (error) reject(error);
+                else resolve();
+            }
+            function check() {
+                if (peer.iceGatheringState === "complete") finish();
+            }
+            peer.addEventListener("icegatheringstatechange", check);
+            check();
+        });
+    }
+
+    async function sendAnswer(session, description) {
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const value = encoder.encode(JSON.stringify({ type: description.type, sdp: description.sdp }));
+        const ciphertext = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: nonce, additionalData: signalAad("answer") }, session.key, value,
+        );
+        const bytes = new Uint8Array(nonce.length + ciphertext.byteLength);
+        bytes.set(nonce);
+        bytes.set(new Uint8Array(ciphertext), nonce.length);
+        const result = await requestSignal(session, "answer", encode(bytes));
+        if (result.success !== true) throw new Error("Answer rejected");
+    }
+
+    function endLink(session, error = "") {
+        if (link !== session) return;
+        clearTimeout(session.connectionTimeout);
+        if (session.request) session.request.abort();
+        const peer = session.peer;
+        link = error ? { error } : null;
+        if (peer) peer.close();
+        updateViews();
+    }
+
+    async function connect() {
+        if (link || !secret) return;
+        const session = { ready: false, phoneEnabled: false, microscopeAvailable: false };
+        link = session;
+        updateViews();
         try {
-            const response = await fetch(path, {
-                ...options,
-                headers: { Authorization: `Bearer ${token}`, ...options.headers },
-                mode: "same-origin",
-                credentials: "omit",
-                cache: "no-store",
-                redirect: "error",
-                signal: controller.signal,
-            });
-            if (response.status === 401 || response.status === 403) {
-                throw new Error("pairing");
+            session.room = encode(await crypto.subtle.digest("SHA-256", secret));
+            session.key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
+            const offer = await readOffer(session);
+            if (link !== session) return;
+
+            const peer = new RTCPeerConnection({ iceServers: [] });
+            session.peer = peer;
+            peer.ontrack = event => {
+                if (event.track.kind === "video" && link === session) {
+                    session.remote = new MediaStream([event.track]);
+                    updateViews();
+                }
+            };
+            peer.ondatachannel = event => {
+                const channel = event.channel;
+                if (channel.label !== "pigeon") {
+                    channel.close();
+                    return;
+                }
+                channel.onclose = () => endLink(session, CONNECTION_ERROR);
+                channel.onmessage = message => {
+                    if (link !== session || typeof message.data !== "string") return;
+                    let status;
+                    try { status = JSON.parse(message.data); } catch { return; }
+                    if (typeof status?.phoneEnabled !== "boolean" || typeof status.microscopeAvailable !== "boolean") return;
+                    clearTimeout(session.connectionTimeout);
+                    session.ready = true;
+                    session.phoneEnabled = status.phoneEnabled;
+                    session.microscopeAvailable = status.microscopeAvailable;
+                    updateViews();
+                };
+            };
+            peer.onconnectionstatechange = () => {
+                if (peer.connectionState === "failed") endLink(session, CONNECTION_ERROR);
+            };
+            await peer.setRemoteDescription(offer);
+            const video = peer.getTransceivers().find(transceiver => transceiver.receiver.track.kind === "video");
+            if (!video) throw new Error("Missing video transceiver");
+            video.direction = "sendrecv";
+            session.sender = video.sender;
+            await peer.setLocalDescription(await peer.createAnswer());
+            await waitForIce(peer);
+            if (link !== session) return;
+            session.connectionTimeout = setTimeout(() => endLink(session, CONNECTION_ERROR), 30000);
+            await sendAnswer(session, peer.localDescription);
+        } catch {
+            endLink(session, CONNECTION_ERROR);
+        }
+    }
+
+    function updateViews() {
+        const track = link?.ready && link.phoneEnabled ? phone?.video.srcObject?.getVideoTracks()[0] : null;
+        if (link?.sender && link.track !== (track || null)) {
+            const session = link;
+            session.track = track || null;
+            session.sender.replaceTrack(session.track).catch(() => endLink(session, CONNECTION_ERROR));
+        }
+        if (phone) {
+            phone.status.textContent = link?.error ||
+                (track ? "Slika uživo ide na PC." : link?.ready ? "Na PC-u uključi MOBILNA KAMERA." : "Povezujem se s PC-jem…");
+        }
+        if (microscope) {
+            const stream = link?.ready && link.microscopeAvailable ? link.remote : null;
+            if (microscope.video.srcObject !== (stream || null)) {
+                microscope.video.srcObject = stream || null;
+                if (stream) void microscope.video.play().catch(() => {});
             }
-            if (!response.ok && response.status !== 409) {
-                throw new Error("network");
-            }
-            if (path === "/api/status" && response.ok) {
-                return await response.json();
-            }
-            if (path === "/api/microscope" && response.status === 200) {
-                return await response.blob();
-            }
-            return response.status;
-        } finally {
-            clearTimeout(timeout);
-            session.controller = null;
+            microscope.video.style.visibility = stream ? "visible" : "hidden";
+            microscope.status.textContent = link?.error ||
+                (stream ? "" : link?.ready ? "Na PC-u pokreni UŽIVO s mikroskopske kamere." : "Povezujem se s PC-jem…");
         }
     }
 
     function stopPhone() {
         if (!phone) return;
-        const session = phone;
+        phone.status.remove();
         phone = null;
-        clearTimeout(session.timer);
-        if (session.controller) session.controller.abort();
-        session.status.remove();
+        updateViews();
     }
 
     function startPhone(video) {
         stopPhone();
-        if (!token || !video) return;
+        if (!secret || !video) return;
         const status = document.createElement("div");
         status.setAttribute("role", "status");
         Object.assign(status.style, {
-            position: "absolute", top: "58px", right: "12px", zIndex: "5",
-            maxWidth: "80%", padding: "6px 10px", borderRadius: "6px",
-            background: "#111827", color: "#fff", font: "14px system-ui",
+            position: "absolute", top: "58px", right: "12px", zIndex: "5", maxWidth: "80%",
+            padding: "6px 10px", borderRadius: "6px", background: "#111827", color: "#fff",
+            font: "14px system-ui",
         });
-        status.textContent = "Provjeravam vezu s PC-jem…";
-        const container = document.getElementById("cameraModal") || video.parentElement;
-        container.append(status);
-        const canvas = document.createElement("canvas");
-        const session = { status, canvas, send: false, timer: null, controller: null };
-        phone = session;
-
-        async function sendFrame() {
-            if (phone !== session) return;
-            let interval = 140;
-            try {
-                if (!session.send) {
-                    const modes = await request(session, "/api/status");
-                    if (phone !== session) return;
-                    session.send = modes.phoneEnabled === true;
-                    if (!session.send) {
-                        status.textContent = "Na PC-u uključi MOBILNA KAMERA.";
-                        interval = 850;
-                    }
-                }
-                if (session.send && video.videoWidth && video.videoHeight && !video.paused) {
-                    const scale = Math.min(1, 960 / video.videoWidth, 720 / video.videoHeight);
-                    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-                    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-                    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-                    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.7));
-                    if (phone !== session) return;
-                    if (!jpeg) throw new Error("frame");
-                    const result = await request(session, "/api/phone-frame", {
-                        method: "POST", headers: { "Content-Type": "image/jpeg" }, body: jpeg,
-                    });
-                    if (phone !== session) return;
-                    session.send = result !== 409;
-                    status.textContent = session.send ? "Slika uživo ide na PC." : "Na PC-u uključi MOBILNA KAMERA.";
-                    if (!session.send) interval = 850;
-                }
-            } catch (error) {
-                if (phone !== session) return;
-                if (error.message === "pairing") {
-                    status.textContent = PAIR_MESSAGE;
-                    return;
-                }
-                status.textContent = "Čekam vezu s PC-jem…";
-                session.send = false;
-                interval = 900;
-            }
-            if (phone === session) session.timer = setTimeout(sendFrame, interval);
-        }
-
-        void sendFrame();
+        (document.getElementById("cameraModal") || video.parentElement).append(status);
+        phone = { video, status };
+        updateViews();
     }
 
     function closeMicroscope() {
         if (!microscope) return;
-        const session = microscope;
+        const { trigger, panel, video } = microscope;
         microscope = null;
-        clearTimeout(session.timer);
-        if (session.controller) session.controller.abort();
-        if (session.imageUrl) URL.revokeObjectURL(session.imageUrl);
-        session.panel.remove();
-        if (session.trigger instanceof HTMLElement && session.trigger.isConnected) {
-            session.trigger.focus();
-        }
+        video.srcObject = null;
+        panel.remove();
+        if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
     }
 
     function openMicroscope() {
         if (microscope) return;
-        if (!token) {
+        if (!secret) {
             window.alert(PAIR_MESSAGE);
             return;
         }
@@ -177,65 +263,27 @@
         close.onclick = closeMicroscope;
         heading.append(title, close);
 
-        const image = document.createElement("img");
-        image.alt = "Slika sa mikroskopske kamere";
-        Object.assign(image.style, { width: "100%", height: "100%", objectFit: "contain", minHeight: "0" });
-        image.style.visibility = "hidden";
+        const video = document.createElement("video");
+        video.setAttribute("aria-label", "Slika sa mikroskopske kamere");
+        video.autoplay = video.muted = video.playsInline = true;
+        video.onclick = () => { void video.play().catch(() => {}); };
+        Object.assign(video.style, { width: "100%", height: "100%", objectFit: "contain", minHeight: "0", visibility: "hidden" });
         const status = document.createElement("p");
         status.setAttribute("role", "status");
-        status.textContent = "Čekam mikroskopsku kameru s PC-ja…";
-        panel.append(heading, image, status);
+        panel.append(heading, video, status);
         document.body.append(panel);
+        microscope = { trigger, panel, video, status };
         close.focus();
-
-        const session = { trigger, panel, imageUrl: null, controller: null, timer: null };
-        microscope = session;
-        function clearImage() {
-            if (session.imageUrl) URL.revokeObjectURL(session.imageUrl);
-            session.imageUrl = null;
-            image.removeAttribute("src");
-            image.style.visibility = "hidden";
-        }
-
-        async function readFrame() {
-            if (microscope !== session) return;
-            let interval = 140;
-            try {
-                const jpeg = await request(session, "/api/microscope");
-                if (microscope !== session) return;
-                if (jpeg instanceof Blob) {
-                    const last = session.imageUrl;
-                    session.imageUrl = URL.createObjectURL(jpeg);
-                    image.src = session.imageUrl;
-                    image.style.visibility = "visible";
-                    if (last) URL.revokeObjectURL(last);
-                    status.textContent = "Uživo s PC-ja.";
-                } else {
-                    clearImage();
-                    status.textContent = "Na PC-u pokreni UŽIVO s mikroskopske kamere.";
-                    interval = 850;
-                }
-            } catch (error) {
-                if (microscope !== session) return;
-                clearImage();
-                if (error.message === "pairing") {
-                    status.textContent = PAIR_MESSAGE;
-                    return;
-                }
-                status.textContent = "Čekam vezu s PC-jem…";
-                interval = 900;
-            }
-            if (microscope === session) session.timer = setTimeout(readFrame, interval);
-        }
-        void readFrame();
+        updateViews();
     }
 
     window.addEventListener("pagehide", () => {
         stopPhone();
         closeMicroscope();
+        if (link) endLink(link);
     });
     document.addEventListener("keydown", event => {
-        if (event.key === "Escape" && microscope) closeMicroscope();
+        if (event.key === "Escape") closeMicroscope();
     });
     window.PigeonLive = { startPhone, stopPhone, openMicroscope };
 })();
