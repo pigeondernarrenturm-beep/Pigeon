@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="sr-Latn-ME">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f0f0f0">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>Der Narrenturm</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="icon-192.png" type="image/png">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <link rel="stylesheet" href="styles.css">
+    <script defer src="config.js"></script>
+    <script defer src="drive.js"></script>
+    <script defer src="app.js"></script>
+</head>
+<body>
+    <div class="app">
+        <main id="library">
+            <header class="app-header">
+                <button id="back" type="button" class="icon-button" aria-label="Nazad na Šalje" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6 M8 12h13"/></svg>
+                </button>
+                <div class="header-name">
+                    <h1 id="library-title">Der Narrenturm</h1>
+                    <p id="section-name" class="section-name">Šalje</p>
+                </div>
+                <button id="group-images" type="button" class="small-button" hidden>Slike</button>
+                <button id="refresh" type="button" class="icon-button" aria-label="Osvježi biblioteku" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v6h-6 M20 12a8 8 0 1 0-2.3 5.7"/></svg>
+                </button>
+            </header>
+
+            <div id="connection" class="connection" hidden>
+                <p id="connection-text" role="status"></p>
+                <button id="connect" type="button" class="primary-button">Poveži Google Drive</button>
+            </div>
+            <div id="library-error" class="notice" role="status" hidden></div>
+            <section id="browse" class="browse" hidden>
+                <label class="search">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20l-4-4 M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z"/></svg>
+                    <input id="search" type="search" aria-label="Pretraži dijagnoze" placeholder="Pretraži dijagnoze" autocomplete="off">
+                </label>
+                <div id="shelves" class="shelves" aria-label="Šalje"></div>
+                <ul id="diagnoses" class="diagnoses" aria-label="Dijagnoze" hidden></ul>
+                <p id="empty" class="empty" role="status" hidden></p>
+            </section>
+        </main>
+
+        <main id="viewer" class="viewer" hidden>
+            <header class="viewer-header">
+                <button id="viewer-back" type="button" class="icon-button" aria-label="Nazad">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6 M8 12h13"/></svg>
+                </button>
+                <div class="header-name">
+                    <p id="viewer-shelf" class="section-name"></p>
+                    <h1 id="viewer-title"></h1>
+                </div>
+            </header>
+
+            <div class="photo-stage">
+                <section id="photo-zone" class="photo-zone" aria-label="Pregled slike">
+                    <img id="photo" alt="" draggable="false" hidden>
+                    <div id="photo-state" class="photo-state" role="status" hidden>
+                        <p id="photo-message"></p>
+                        <button id="retry-image" class="small-button" type="button" hidden>Učitaj ponovo</button>
+                    </div>
+                </section>
+                <section id="text-panel" class="text-panel" aria-label="Tekst modlice" hidden>
+                    <div class="text-header">
+                        <button id="send" class="primary-button" type="button" hidden>Pošalji</button>
+                        <h2 id="text-title"></h2>
+                        <button id="close-text" class="small-button close-button" type="button">Zatvori</button>
+                    </div>
+                    <p id="send-status" class="send-status" role="status" hidden></p>
+                    <div id="text-content" class="text-content" tabindex="0"></div>
+                </section>
+                <div id="text-switches" class="text-switches">
+                    <button id="show-m" type="button" class="corner-button" aria-label="Mikroskopski opis" aria-pressed="false">M</button>
+                    <button id="show-n" type="button" class="corner-button" aria-label="Napomene uz sliku" aria-pressed="false">N</button>
+                </div>
+            </div>
+            <footer class="gallery-footer">
+                <div class="gallery-row">
+                    <button id="previous-image" type="button" class="icon-button" aria-label="Prethodna slika">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+                    </button>
+                    <span id="image-count" class="image-count" aria-live="polite"></span>
+                    <button id="next-image" type="button" class="icon-button" aria-label="Sljedeća slika">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                    </button>
+                </div>
+                <div id="diagnosis-controls" class="diagnosis-controls" hidden>
+                    <button id="previous-diagnosis" type="button" class="small-button">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+                        Prethodna dijagnoza
+                    </button>
+                    <button id="next-diagnosis" type="button" class="small-button">
+                        Sljedeća dijagnoza
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                </div>
+            </footer>
+        </main>
+    </div>
+</body>
+</html>
