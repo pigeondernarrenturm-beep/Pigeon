@@ -1,34 +1,52 @@
 (() => {
     "use strict";
 
-    const PAIR_MESSAGE = "Na PC-u otvori KOD ZA POVEZIVANJE i skeniraj QR kod.";
-    const OFFER_ERROR = "QR više nije aktivan. Otvori novi kod na PC-u.";
-    const ANSWER_ERROR = "Telefon nije potvrdio uparivanje. Otvori novi QR kod.";
-    const CONNECTION_ERROR = "Direktna veza nije uspostavljena. Otvori novi QR kod.";
+    const PAIR_MESSAGE = "Pri prvom povezivanju skeniraj QR kod sa PC-ja.";
+    const STORAGE_KEY = "pigeonLivePairingKeyV1";
+    const OFFER_ERROR = "Čekam Pigeon na PC-ju…";
+    const ANSWER_ERROR = "Ponovo uspostavljam vezu…";
+    const CONNECTION_ERROR = "Ponovo uspostavljam vezu…";
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let secret = null;
+    let automatic = false;
+    let retryTimer = 0;
+    let lastError = "";
     let pairingExpires = 0;
     let link = null;
     let phone = null;
     let microscope = null;
 
     function usePairingCode() {
-        const code = new URLSearchParams(location.hash.slice(1)).get("live");
+        const parameters = new URLSearchParams(location.hash.slice(1));
+        let code = parameters.get("live");
+        if (!code && !secret) {
+            try { code = localStorage.getItem(STORAGE_KEY); } catch {}
+            if (/^[A-Za-z0-9_-]{43}$/.test(code || "")) {
+                secret = decode(code);
+                automatic = true;
+                if (phone || microscope) startRequestedLink();
+            }
+            return;
+        }
         if (!/^[A-Za-z0-9_-]{43}$/.test(code || "")) return;
         secret = decode(code);
+        automatic = parameters.get("auto") === "1";
+        lastError = "";
         pairingExpires = Date.now() + 300000;
         try {
             history.replaceState(null, "", location.pathname + location.search);
         } catch {
             // The QR can still be used if the browser blocks history changes.
         }
+        clearTimeout(retryTimer);
         if (link) endLink(link);
         if (phone || microscope) startRequestedLink();
     }
 
     function startRequestedLink() {
-        if (secret && !link) void connect(secret);
+        clearTimeout(retryTimer);
+        if (secret && !link && (phone || microscope)) void connect(secret, automatic);
         else updateViews();
     }
 
@@ -95,6 +113,32 @@
         throw new Error("Pairing expired");
     }
 
+    async function findSession(session, pairingKey) {
+        session.room = encode(await crypto.subtle.digest("SHA-256", pairingKey));
+        session.key = await crypto.subtle.importKey("raw", pairingKey, "AES-GCM", false, ["encrypt", "decrypt"]);
+        const deadline = Date.now() + 45000;
+        while (link === session && Date.now() < deadline) {
+            try {
+                const reply = await requestSignal(session, "offer");
+                if (typeof reply?.payload === "string" && reply.payload.length <= 2048) {
+                    const bytes = decode(reply.payload);
+                    const value = await crypto.subtle.decrypt(
+                        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: signalAad("offer") },
+                        session.key, bytes.slice(12),
+                    );
+                    const announcement = JSON.parse(JSON.parse(decoder.decode(value)).sdp);
+                    if (announcement.expires > Date.now() && /^[A-Za-z0-9_-]{43}$/.test(announcement.secret)) {
+                        return decode(announcement.secret);
+                    }
+                }
+            } catch {
+                // The computer may be starting or between connections.
+            }
+            await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        throw new Error("Computer unavailable");
+    }
+
     function waitForIce(peer) {
         if (peer.iceGatheringState === "complete") return Promise.resolve();
         return new Promise(resolve => {
@@ -131,17 +175,24 @@
         clearTimeout(session.connectionTimeout);
         if (session.request) session.request.abort();
         const peer = session.peer;
-        link = error ? { error } : null;
+        link = null;
+        lastError = error;
         if (peer) peer.close();
         updateViews();
+        if (error && automatic && (phone || microscope)) {
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(startRequestedLink, 2000);
+        }
     }
 
-    async function connect(secret) {
+    async function connect(pairingKey, useDiscovery) {
         const session = { ready: false, phoneEnabled: false, microscopeAvailable: false };
         link = session;
         updateViews();
         let failure = OFFER_ERROR;
         try {
+            const secret = useDiscovery ? await findSession(session, pairingKey) : pairingKey;
+            if (link !== session) return;
             session.room = encode(await crypto.subtle.digest("SHA-256", secret));
             session.key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
             const offer = await readOffer(session);
@@ -162,6 +213,8 @@
                     channel.close();
                     return;
                 }
+                session.channel = channel;
+                channel.onopen = () => sendMobileStatus(session);
                 channel.onclose = () => endLink(session, CONNECTION_ERROR);
                 channel.onmessage = message => {
                     if (link !== session || typeof message.data !== "string") return;
@@ -169,9 +222,15 @@
                     try { status = JSON.parse(message.data); } catch { return; }
                     if (typeof status?.phoneEnabled !== "boolean" || typeof status.microscopeAvailable !== "boolean") return;
                     clearTimeout(session.connectionTimeout);
+                    if (!session.ready && useDiscovery) {
+                        try { localStorage.setItem(STORAGE_KEY, encode(pairingKey)); } catch {}
+                        pairingExpires = 0;
+                    }
                     session.ready = true;
+                    lastError = "";
                     session.phoneEnabled = status.phoneEnabled;
                     session.microscopeAvailable = status.microscopeAvailable;
+                    sendMobileStatus(session);
                     updateViews();
                 };
             };
@@ -195,6 +254,26 @@
         }
     }
 
+    function sendMobileStatus(session = link) {
+        if (session?.channel?.readyState !== "open") return;
+        const status = JSON.stringify({ phoneRequested: Boolean(phone), microscopeRequested: Boolean(microscope) });
+        if (session.mobileStatus === status) return;
+        try {
+            session.channel.send(status);
+            session.mobileStatus = status;
+        } catch {}
+    }
+
+    function releaseIdleLink() {
+        sendMobileStatus();
+        clearTimeout(retryTimer);
+        if (phone || microscope || !link) return;
+        const session = link;
+        setTimeout(() => {
+            if (!phone && !microscope && link === session) endLink(session);
+        }, 200);
+    }
+
     function updateViews() {
         const track = link?.ready && link.phoneEnabled ? phone?.video.srcObject?.getVideoTracks()[0] : null;
         if (link?.sender && link.track !== (track || null)) {
@@ -203,8 +282,9 @@
             session.sender.replaceTrack(session.track).catch(() => endLink(session, CONNECTION_ERROR));
         }
         if (phone) {
-            phone.status.textContent = link?.error ||
-                (track ? "Slika uživo ide na PC." : link?.ready ? "Na PC-u uključi MOBILNA KAMERA." : "Povezujem se s PC-jem…");
+            phone.status.textContent = !secret ? PAIR_MESSAGE : lastError ||
+                (track ? "" : "Povezujem se s PC-jem…");
+            phone.status.hidden = !phone.status.textContent;
         }
         if (microscope) {
             const stream = link?.ready && link.microscopeAvailable ? link.remote : null;
@@ -213,8 +293,8 @@
                 if (stream) void microscope.video.play().catch(() => {});
             }
             microscope.video.style.visibility = stream ? "visible" : "hidden";
-            microscope.status.textContent = link?.error ||
-                (stream ? "" : link?.ready ? "Na PC-u pokreni UŽIVO s mikroskopske kamere." : "Povezujem se s PC-jem…");
+            microscope.status.textContent = !secret ? PAIR_MESSAGE : lastError ||
+                (stream ? "" : link?.ready ? "Na PC-ju pokreni UŽIVO HY5100." : "Povezujem se s PC-jem…");
         }
     }
 
@@ -223,11 +303,12 @@
         phone.status.remove();
         phone = null;
         updateViews();
+        releaseIdleLink();
     }
 
     function startPhone(video) {
         stopPhone();
-        if (!secret || !video) return;
+        if (!video) return;
         const status = document.createElement("div");
         status.setAttribute("role", "status");
         Object.assign(status.style, {
@@ -237,6 +318,7 @@
         });
         (document.getElementById("cameraModal") || video.parentElement).append(status);
         phone = { video, status };
+        sendMobileStatus();
         startRequestedLink();
     }
 
@@ -247,14 +329,11 @@
         video.srcObject = null;
         panel.remove();
         if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+        releaseIdleLink();
     }
 
     function openMicroscope() {
         if (microscope) return;
-        if (!secret) {
-            window.alert(PAIR_MESSAGE);
-            return;
-        }
         stopPhone();
         const trigger = document.activeElement;
         const panel = document.createElement("section");
@@ -262,20 +341,15 @@
         panel.setAttribute("role", "dialog");
         panel.setAttribute("aria-modal", "true");
         panel.setAttribute("aria-label", "Mikroskop uživo");
-        Object.assign(panel.style, {
-            zIndex: "10000", background: "#080c12", color: "#fff",
-            display: "grid", gridTemplateRows: "auto minmax(0, 1fr) auto",
-            padding: "max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom))",
-            font: "16px system-ui",
-        });
         const heading = document.createElement("div");
-        Object.assign(heading.style, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" });
+        heading.className = "camera-header";
         const title = document.createElement("strong");
+        title.className = "camera-info";
         title.textContent = "MIKROSKOP UŽIVO";
         const close = document.createElement("button");
         close.type = "button";
+        close.className = "close-camera";
         close.textContent = "ZATVORI";
-        close.style.padding = "10px";
         close.onclick = closeMicroscope;
         heading.append(title, close);
 
@@ -283,12 +357,13 @@
         video.setAttribute("aria-label", "Slika sa mikroskopske kamere");
         video.autoplay = video.muted = video.playsInline = true;
         video.onclick = () => { void video.play().catch(() => {}); };
-        Object.assign(video.style, { width: "100%", height: "100%", objectFit: "contain", minHeight: "0", visibility: "hidden" });
         const status = document.createElement("p");
+        status.className = "camera-status";
         status.setAttribute("role", "status");
-        panel.append(heading, video, status);
+        panel.append(video, heading, status);
         document.body.append(panel);
         microscope = { trigger, panel, video, status };
+        sendMobileStatus();
         close.focus();
         startRequestedLink();
     }
@@ -308,7 +383,7 @@
         if (event.key === "Escape") closeMicroscope();
     });
     function isBusy() {
-        return Boolean(phone || microscope || (!link?.error && ((secret && Date.now() < pairingExpires) || link)));
+        return Boolean(phone || microscope || link || (secret && Date.now() < pairingExpires));
     }
 
     window.PigeonLive = { startPhone, stopPhone, openMicroscope, isBusy };
