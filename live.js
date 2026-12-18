@@ -3,6 +3,7 @@
 
     const PAIR_MESSAGE = "Pri prvom povezivanju skeniraj QR kod sa PC-ja.";
     const STORAGE_KEY = "pigeonLivePairingKeyV1";
+    const SESSION_STORAGE_KEY = "pigeonLiveLastSessionV1";
     const OFFER_ERROR = "Čekam Pigeon na PC-ju…";
     const ANSWER_ERROR = "Ponovo uspostavljam vezu…";
     const CONNECTION_ERROR = "Ponovo uspostavljam vezu…";
@@ -12,6 +13,8 @@
     let automatic = false;
     let retryTimer = 0;
     let lastError = "";
+    let lastSessionRoom = "";
+    try { lastSessionRoom = sessionStorage.getItem(SESSION_STORAGE_KEY) || ""; } catch {}
     let pairingExpires = 0;
     let link = null;
     let phone = null;
@@ -128,7 +131,9 @@
                     );
                     const announcement = JSON.parse(JSON.parse(decoder.decode(value)).sdp);
                     if (announcement.expires > Date.now() && /^[A-Za-z0-9_-]{43}$/.test(announcement.secret)) {
-                        return decode(announcement.secret);
+                        const sessionSecret = decode(announcement.secret);
+                        const room = encode(await crypto.subtle.digest("SHA-256", sessionSecret));
+                        if (room !== lastSessionRoom) return sessionSecret;
                     }
                 }
             } catch {
@@ -246,6 +251,10 @@
             await waitForIce(peer);
             if (link !== session) return;
             await sendAnswer(session, peer.localDescription);
+            if (useDiscovery) {
+                lastSessionRoom = session.room;
+                try { sessionStorage.setItem(SESSION_STORAGE_KEY, lastSessionRoom); } catch {}
+            }
             if (link === session && !session.ready) {
                 session.connectionTimeout = setTimeout(() => endLink(session, CONNECTION_ERROR), 30000);
             }
@@ -267,11 +276,26 @@
     function releaseIdleLink() {
         sendMobileStatus();
         clearTimeout(retryTimer);
-        if (phone || microscope || !link) return;
+        if (phone || microscope) return;
+        if (!link) {
+            restorePersistentPairing();
+            return;
+        }
         const session = link;
         setTimeout(() => {
-            if (!phone && !microscope && link === session) endLink(session);
+            if (!phone && !microscope) {
+                if (link === session) endLink(session);
+                restorePersistentPairing();
+            }
         }, 200);
+    }
+
+    function restorePersistentPairing() {
+        if (automatic) return;
+        secret = null;
+        pairingExpires = 0;
+        lastError = "";
+        usePairingCode();
     }
 
     function updateViews() {
